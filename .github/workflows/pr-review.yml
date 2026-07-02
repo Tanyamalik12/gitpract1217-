@@ -1,0 +1,100 @@
+# GitHub Actions Workflow for PR Code Review
+# ==========================================
+# This workflow runs the PR review agent on every pull request
+
+name: PR Code Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches:
+      - main
+      - master
+      - develop
+
+jobs:
+  code-review:
+    name: Automated Code Review
+    runs-on: ubuntu-latest
+    
+    permissions:
+      contents: read
+      pull-requests: write
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Full history for diff comparison
+      
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests
+      
+      - name: Run PR Code Scanner
+        id: scan
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          cd pr_review_agent
+          python github_integration.py
+        continue-on-error: true
+      
+      - name: Generate Report Artifact
+        if: always()
+        run: |
+          cd pr_review_agent
+          python pr_scanner.py --all --format json > ../pr_review_report.json || true
+          python pr_scanner.py --all > ../pr_review_report.txt || true
+      
+      - name: Upload Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-review-report
+          path: |
+            pr_review_report.json
+            pr_review_report.txt
+          retention-days: 30
+      
+      - name: Check for Critical Issues
+        if: steps.scan.outcome == 'failure'
+        run: |
+          echo "::warning::Critical or high severity issues were found in the code review."
+          echo "Please review the findings and address critical issues before merging."
+          # Uncomment the next line to block PRs with critical issues
+          # exit 1
+
+  # Optional: Run additional linters
+  linting:
+    name: Additional Linting
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      
+      - name: Install linters
+        run: |
+          pip install flake8 black isort mypy bandit
+      
+      - name: Run Flake8
+        run: flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics || true
+        continue-on-error: true
+      
+      - name: Run Bandit (Security)
+        run: bandit -r . -ll --skip B101 || true
+        continue-on-error: true
